@@ -1,0 +1,106 @@
+\documentclass[10pt, a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage{graphicx}
+\usepackage{hyperref}
+\usepackage{geometry}
+\usepackage{booktabs}
+\usepackage{float}
+\usepackage{listings}
+\usepackage{xcolor}
+\usepackage{titlesec}
+
+\geometry{top=0.75in, bottom=0.5in, left=0.75in, right=0.75in}
+
+% Compact section formatting
+\titleformat{\section}{\large\bfseries}{\thesection}{0.5em}{}
+\titlespacing*{\section}{0pt}{0.5em}{0.2em}
+
+% Reduce space around figures
+\setlength{\textfloatsep}{5pt plus 1.0pt minus 2.0pt}
+\setlength{\floatsep}{5pt plus 1.0pt minus 2.0pt}
+\setlength{\intextsep}{5pt plus 1.0pt minus 2.0pt}
+\setlength{\abovecaptionskip}{2pt}
+\setlength{\belowcaptionskip}{-5pt}
+
+\title{\vspace{-2cm}\textbf{Architectural Trade-offs in Low-Latency Network Systems: \\ A Comparative Study of Sync vs. Async Execution Models}}
+\author{Project Report}
+\date{\vspace{-1em}\today}
+
+\begin{document}
+
+\maketitle
+\vspace{-1.5em}
+
+\section*{Project Overview and Motivation}
+Modern datacenters must handle massive concurrency while maintaining strict service level objectives (SLOs). While many web-scale applications optimize for aggregate throughput, workloads like High-Frequency Trading (HFT) and real-time bidding require minimizing tail latency. This project investigates the software architectural choices for such systems. We implemented a low-latency REST order-entry engine to interact with a prediction market API. The objective was to empirically evaluate the trade-offs between Synchronous (blocking) and Asynchronous (non-blocking) concurrency models, using fine-grained instrumentation to dissect latency sources. This study illustrates how concurrency patterns interact with OS primitives to determine service scalability and predictability.
+
+\section*{Architectural Approaches: Blocking vs. Non-Blocking I/O}
+To explore the solution space, we implemented two distinct client architectures in C++, representing the two dominant paradigms in server-side computing.
+
+The \textbf{Synchronous (Blocking) Client} follows the traditional thread-per-connection model, where each thread is pinned to a persistent TCP connection and blocks on I/O. While often criticized for high memory footprint and context-switching overhead, this model offers deterministic execution and potential for CPU affinity optimization—critical for our sequential order placement workload.
+
+The \textbf{Asynchronous (Non-Blocking) Client} represents the modern standard for scalable microservices. We utilized C++20 coroutines and \texttt{Boost.Asio} to implement a single-threaded event loop. This architecture maximizes CPU efficiency by yielding control during I/O wait times, theoretically allowing a single core to handle thousands of concurrent connections.
+
+\section*{System Instrumentation and Methodology}
+To evaluate these architectures, we developed a custom benchmarking harness capable of generating sustained order flow against the prediction market API. The harness records high-resolution timestamps (nanosecond precision) at the application layer to measure the full Round-Trip Time (RTT) perceived by the trading strategy.
+
+In addition to the active order entry benchmark, we implemented a passive market data feed handler to capture real-time trade execution messages. This allowed us to measure:
+\begin{enumerate}
+    \item \textbf{Order Entry Latency:} The time from sending an order to receiving an acknowledgement (Active path).
+    \item \textbf{Market Data Latency:} The time from a trade occurring on the exchange to our system processing it (Passive path).
+\end{enumerate}
+
+\section*{Performance Analysis: Quantized vs. Unbounded Latency}
+Our benchmarking revealed distinct behavioral signatures for each architecture, challenging the assumption that asynchronous models always provide superior latency characteristics.
+
+\begin{figure}[!ht]
+    \centering
+    \vspace{-5pt}
+    \includegraphics[width=0.8\textwidth]{comprehensive_comparison.png}
+    \vspace{-5pt}
+    \caption{Latency distributions. Note the bimodal nature of the Sync workload vs. the skewed tail of the Async workload.}
+\end{figure}
+
+\textbf{Sync Mode: Quantized Stability}
+As shown in the distribution plots, the Synchronous client exhibited a strongly **bimodal latency distribution**, with distinct modes clustered around $\approx$200ms and $\approx$300ms. This "quantized" behavior suggests that the latency is dominated by deterministic network or server-side factors (e.g., TCP retransmission timers or exchange batching intervals) rather than local processing noise. Crucially, the latency remained bounded even under load, providing the predictability required for HFT strategies.
+
+\textbf{Async Mode: The "Death Spiral"}
+In contrast, the Asynchronous client, while efficient at low concurrency, exhibited a dangerous failure mode under high load.
+
+\begin{figure}[!ht]
+    \centering
+    \vspace{-5pt}
+    \includegraphics[width=0.8\textwidth]{latency_over_time.png}
+    \vspace{-5pt}
+    \caption{Latency over time. The bottom panel (Async 100 connections) shows the "death spiral": a catastrophic state where latency jumps to $>$6 seconds and remains stuck, indicating unbounded queue growth.}
+\end{figure}
+
+At 100 concurrent connections, the system entered a state of resource exhaustion where latencies did not just increase linearly but "exploded" to over 6.5 seconds (as seen in the bottom panel of the temporal analysis). This "death spiral" is characteristic of unbounded queue growth in event loops when the arrival rate exceeds the processing rate. For a trading system, this unpredictability is catastrophic—a 6-second delay means trading on stale prices.
+
+\textbf{Scalability Limits:}
+The Synchronous model demonstrated near-linear scalability (9x throughput increase with 8 threads), effectively utilizing the multicore architecture of the host. The Asynchronous model, however, hit a saturation point. While highly efficient at low concurrency, pushing the concurrency to 100 virtual clients on a single thread caused throughput to regress. This highlights a critical lesson for datacenter resource allocation: simply adding concurrency (virtual threads) without adding physical resources (cores) eventually leads to contention, likely due to L1/L2 cache thrashing and the overhead of managing a massive state machine for thousands of in-flight requests.
+
+\section*{Market Microstructure Analysis: The Speed of Light}
+To further investigate the sources of alpha in high-frequency trading, we extended our analysis beyond simple request-response latency to include a detailed study of market microstructure dynamics. We implemented a WebSocket-based feed handler to consume real-time trade data from the exchange for a specific market instrument.
+
+\begin{figure}[!ht]
+    \centering
+    \vspace{-5pt}
+    \includegraphics[width=0.8\textwidth]{benchmark_latency_plot.png}
+    \vspace{-5pt}
+    \caption{Analysis of Market Data Latency. Left: Inter-arrival times showing market activity bursts. Center: Internal processing time. Right: Exchange-to-Client latency.}
+\end{figure}
+
+Our analysis decomposed the latency into three critical components:
+\begin{enumerate}
+    \item \textbf{Inter-Arrival Time:} The time gap between consecutive trade messages. The distribution (Mean $\approx$ 780ms, Max $\approx$ 4.5s) reveals the bursty nature of the market. Unlike steady-state web traffic, financial data arrives in waves, requiring the system to handle sudden spikes in load without queuing.
+    \item \textbf{Processing Time:} The time required to parse the JSON message and extract pricing signals. Our C++ implementation achieved a mean processing time of just 165$\mu$s, with a worst-case of $\approx$ 312$\mu$s. This confirms that our software stack is highly efficient, contributing negligible overhead compared to network factors.
+    \item \textbf{Exchange-to-Client Latency:} The "Speed of Light" metric, measuring the time difference between the exchange's timestamp and our local reception time. We observed a mean latency of $\approx$ 579ms. This significant delay indicates that for this specific market, the primary bottleneck is not the local software stack, but the network path and the exchange's own dissemination infrastructure.
+\end{enumerate}
+
+This analysis suggests that while optimizing C++ code (reducing 165$\mu$s to 50$\mu$s) yields diminishing returns, the real alpha lies in co-location or predictive modeling to overcome the $\approx$ 580ms network handicap.
+
+\section*{Conclusion}
+This project underscores that there is no "one size fits all" architecture for datacenter services. While Asynchronous event-driven architectures are essential for C10k-style problems (handling massive numbers of idle connections), they incur a complexity and latency penalty that may be unacceptable for compute-intensive or latency-critical workloads like HFT. Furthermore, our use of kernel-level instrumentation demonstrated that significant latency variance arises not from the application code, but from the interaction between the OS network stack and the user-space scheduler. For next-generation datacenters, this points towards the necessity of kernel-bypass technologies (like DPDK or RDMA) to eliminate the OS overhead entirely for ultra-low-latency applications.
+
+\end{document}
