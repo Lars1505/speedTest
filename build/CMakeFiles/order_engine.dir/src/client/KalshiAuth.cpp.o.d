@@ -1,6 +1,6 @@
 CMakeFiles/order_engine.dir/src/client/KalshiAuth.cpp.o: \
-  /Users/larryliu/Documents/GitHub/project/src/client/KalshiAuth.cpp \
-  /Users/larryliu/Documents/GitHub/project/include/client/KalshiAuth.hpp \
+  /Users/larryliu/Documents/GitHub/speedTest/src/client/KalshiAuth.cpp \
+  /Users/larryliu/Documents/GitHub/speedTest/include/client/KalshiAuth.hpp \
   /Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/usr/include/c++/v1/string \
   /Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/usr/include/c++/v1/__algorithm/max.h \
   /Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/usr/include/c++/v1/__algorithm/comp.h \

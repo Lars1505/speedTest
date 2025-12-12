@@ -1,0 +1,12 @@
+Benchmark Summary
+=================
+
+            Label Model Threads Concurrency  Requests  Throughput (req/s)  p50 (us)  p99 (us)  Max (us)  Kernel Rx p50 (us)  Kernel Rx p99 (us)
+async (t=1, c=50) async       1          50      1305               130.5  213547.0 407612.76    625007               0.000             0.00000
+  sync (t=4, c=1)  sync       4           1       174                17.4  212217.5 312030.23    434477             150.229           252.68434
+async (t=1, c=10) async       1          10        86                 8.6  210954.5 290323.75    383505               0.000             0.00000
+  sync (t=1, c=1)  sync       1           1        43                 4.3  213965.0 320984.94    333477             165.250           248.66564
+
+Analysis:
+- Async model with high concurrency achieves highest throughput.
+- Latency remains stable even at higher throughputs, suggesting the bottleneck is network RTT or server processing, not client CPU.

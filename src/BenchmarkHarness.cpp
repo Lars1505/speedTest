@@ -48,10 +48,10 @@ void BenchmarkHarness::run_sync() {
             
             // Kalshi order for benchmarking
             Order order;
-            order.ticker = "KXNBAGAME-25DEC09MIAORL-ORL";
+            order.ticker = config_.ticker;
             order.count = 1;
             order.price = 10; // 10 cents
-            order.side = "yes";
+            order.side = config_.side;
             order.action = "buy";
             order.client_order_id = "bench_" + std::to_string(i);
 
@@ -110,10 +110,10 @@ void BenchmarkHarness::run_async() {
                 try {
                     // Warmup
                     Order order;
-                    order.ticker = "KXNBAGAME-25DEC09MIAORL-ORL"; 
+                    order.ticker = config_.ticker; 
                     order.count = 1;
                     order.price = 10;
-                    order.side = "yes";
+                    order.side = config_.side;
                     order.action = "buy";
                     order.client_order_id = "warmup_" + std::to_string(i);
                     
@@ -126,10 +126,10 @@ void BenchmarkHarness::run_async() {
                 my_stats.reserve(10000); 
                 
                 Order order;
-                order.ticker = "KXNBAGAME-25DEC09MIAORL-ORL"; 
+                order.ticker = config_.ticker; 
                 order.count = 1;
                 order.price = 10;
-                order.side = "yes";
+                order.side = config_.side;
                 order.action = "buy";
                 
                 while (running_) {

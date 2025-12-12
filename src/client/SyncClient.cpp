@@ -48,7 +48,7 @@ void SyncClient::connect() {
     tcp::resolver resolver(io_context_);
     auto endpoints = resolver.resolve(host_, port_);
 
-    stream_ = std::make_unique<ssl::stream<tcp::socket>>(io_context_, ssl_context_);
+    stream_ = std::make_unique<ssl::stream<TimestampedSocket>>(io_context_, ssl_context_);
     
     // Set SNI Hostname (required for many HTTPS servers)
     if (!SSL_set_tlsext_host_name(stream_->native_handle(), host_.c_str())) {
@@ -56,23 +56,10 @@ void SyncClient::connect() {
             ::ERR_get_error(), boost::asio::error::get_ssl_category());
     }
 
-    boost::asio::connect(stream_->next_layer(), endpoints);
+    boost::asio::connect(stream_->next_layer().next_layer(), endpoints);
     
-    // Enable SO_TIMESTAMPNS on the underlying socket
-    int enabled = 1;
-    int fd = stream_->next_layer().native_handle();
-    if (setsockopt(fd, SOL_SOCKET, SO_TIMESTAMPNS, &enabled, sizeof(enabled)) < 0) {
-        fmt::print(stderr, "Failed to set SO_TIMESTAMPNS: {}\n", strerror(errno));
-    } else {
-        // Verify it was set
-        int verify = 0;
-        socklen_t len = sizeof(verify);
-        if (getsockopt(fd, SOL_SOCKET, SO_TIMESTAMPNS, &verify, &len) == 0) {
-            if (verify == 0) {
-                fmt::print(stderr, "Warning: SO_TIMESTAMPNS was set but verify shows 0\n");
-            }
-        }
-    }
+    // Enable timestamps via the wrapper
+    stream_->next_layer().enable_timestamping();
 
     stream_->handshake(ssl::stream_base::client);
 }
@@ -142,62 +129,11 @@ LatencyStats SyncClient::postOrder(const Order& order) {
         boost::asio::read_until(*stream_, response, "\r\n");
         
         // At this point we received the first packet(s).
-        // Try to capture kernel timestamp of the last packet received.
-#ifdef __linux__
-        int fd = stream_->next_layer().native_handle();
+        // Get the timestamp captured by TimestampedSocket during read
+        stats.kernel_recv.nanos = stream_->next_layer().get_last_kernel_timestamp();
         
-        // Method 1: Try ioctl (older method, less reliable)
-        struct timespec ts;
-        if (ioctl(fd, SIOCGSTAMPNS, &ts) == 0) {
-            if (ts.tv_sec > 0 || ts.tv_nsec > 0) {
-                stats.kernel_recv.nanos = static_cast<uint64_t>(ts.tv_sec) * 1000000000ULL + ts.tv_nsec;
-            } else {
-                // ioctl returned 0 but timestamp is invalid - try recvmsg method
-                // This happens when ioctl doesn't have a valid timestamp
-            }
-        } else {
-            // ioctl failed - log for debugging
-            fmt::print(stderr, "ioctl(SIOCGSTAMPNS) failed: {}\n", strerror(errno));
-        }
-        
-        // Method 2: Try recvmsg with MSG_PEEK to get control messages (only if ioctl failed)
-        // Note: This might not work if Boost.Asio has already consumed the data
-        if (stats.kernel_recv.nanos == 0) {
-            char peek_buf[1];
-            struct msghdr msg = {};
-            struct iovec iov = {};
-            char control_buf[256];
-            
-            iov.iov_base = peek_buf;
-            iov.iov_len = 1;
-            msg.msg_iov = &iov;
-            msg.msg_iovlen = 1;
-            msg.msg_control = control_buf;
-            msg.msg_controllen = sizeof(control_buf);
-            
-            // Peek at socket to get control messages with timestamp
-            ssize_t n = recvmsg(fd, &msg, MSG_PEEK | MSG_DONTWAIT);
-            if (n >= 0) {
-                // Extract timestamp from control messages
-                struct cmsghdr* cmsg;
-                for (cmsg = CMSG_FIRSTHDR(&msg); cmsg != NULL; cmsg = CMSG_NXTHDR(&msg, cmsg)) {
-                    if (cmsg->cmsg_level == SOL_SOCKET && cmsg->cmsg_type == SO_TIMESTAMPNS) {
-                        struct timespec* ts_ptr = (struct timespec*)CMSG_DATA(cmsg);
-                        if (ts_ptr->tv_sec > 0 || ts_ptr->tv_nsec > 0) {
-                            stats.kernel_recv.nanos = static_cast<uint64_t>(ts_ptr->tv_sec) * 1000000000ULL + ts_ptr->tv_nsec;
-                            break; // Found valid timestamp
-                        }
-                    }
-                }
-            }
-        }
-        
-        // Debug: Log if we still don't have a timestamp
-        static int debug_count = 0;
-        if (stats.kernel_recv.nanos == 0 && (debug_count++ % 100 == 0)) {
-            fmt::print(stderr, "Warning: Kernel timestamp not captured (attempt {})\n", debug_count);
-        }
-#endif
+        // Reset for next time
+        stream_->next_layer().reset_timestamp();
 
         // Read rest of response (optional for latency, but good for correctness)
         // For benchmarking, we might just stop here or read basic body.

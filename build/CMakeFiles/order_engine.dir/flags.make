@@ -4,7 +4,7 @@
 # compile CXX with /usr/bin/c++
 CXX_DEFINES = -DFMT_SHARED
 
-CXX_INCLUDES = -I/Users/larryliu/Documents/GitHub/project/include -isystem /opt/homebrew/include -isystem /opt/homebrew/Cellar/openssl@3/3.6.0/include
+CXX_INCLUDES = -I/Users/larryliu/Documents/GitHub/speedTest/include -isystem /opt/homebrew/include -isystem /opt/homebrew/Cellar/openssl@3/3.6.0/include
 
 CXX_FLAGSarm64 = -std=c++20 -arch arm64 -Wall -Wextra -Wpedantic
 

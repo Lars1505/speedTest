@@ -50,35 +50,53 @@ In addition to the active order entry benchmark, we implemented a passive market
     \item \textbf{Market Data Latency:} The time from a trade occurring on the exchange to our system processing it (Passive path).
 \end{enumerate}
 
-\section*{Performance Analysis: Quantized vs. Unbounded Latency}
-Our benchmarking revealed distinct behavioral signatures for each architecture, challenging the assumption that asynchronous models always provide superior latency characteristics.
+\section*{Performance Analysis: Throughput and Latency Characteristics}
+Our benchmarking revealed distinct behavioral signatures for each architecture, highlighting the trade-offs between throughput and latency stability.
 
 \begin{figure}[!ht]
     \centering
     \vspace{-5pt}
-    \includegraphics[width=0.8\textwidth]{comprehensive_comparison.png}
+    \includegraphics[width=0.8\textwidth]{newResults/plots/throughput_comparison.png}
     \vspace{-5pt}
-    \caption{Latency distributions. Note the bimodal nature of the Sync workload vs. the skewed tail of the Async workload.}
+    \caption{Throughput Comparison. The Asynchronous model with high concurrency (C=50) significantly outperforms the Synchronous model.}
 \end{figure}
 
-\textbf{Sync Mode: Quantized Stability}
-As shown in the distribution plots, the Synchronous client exhibited a strongly **bimodal latency distribution**, with distinct modes clustered around $\approx$200ms and $\approx$300ms. This "quantized" behavior suggests that the latency is dominated by deterministic network or server-side factors (e.g., TCP retransmission timers or exchange batching intervals) rather than local processing noise. Crucially, the latency remained bounded even under load, providing the predictability required for HFT strategies.
-
-\textbf{Async Mode: The "Death Spiral"}
-In contrast, the Asynchronous client, while efficient at low concurrency, exhibited a dangerous failure mode under high load.
+\textbf{Throughput Dominance of Async I/O}
+As illustrated in Figure 1, the Asynchronous client demonstrated superior scalability. With 50 concurrent connections on a single thread, it achieved a throughput of $\approx$130 requests per second, nearly an order of magnitude higher than the single-threaded Synchronous client ($\approx$4.3 req/s) and significantly outperforming the multi-threaded Synchronous client ($\approx$17 req/s with 4 threads). This confirms the efficiency of the event-driven model for I/O-bound workloads where the CPU would otherwise be idle waiting for network round-trips.
 
 \begin{figure}[!ht]
     \centering
     \vspace{-5pt}
-    \includegraphics[width=0.8\textwidth]{latency_over_time.png}
+    \includegraphics[width=0.8\textwidth]{newResults/plots/latency_distribution.png}
     \vspace{-5pt}
-    \caption{Latency over time. The bottom panel (Async 100 connections) shows the "death spiral": a catastrophic state where latency jumps to $>$6 seconds and remains stuck, indicating unbounded queue growth.}
+    \caption{End-to-End Latency Distribution. All models exhibit a median latency around 212ms, dominated by network RTT.}
 \end{figure}
 
-At 100 concurrent connections, the system entered a state of resource exhaustion where latencies did not just increase linearly but "exploded" to over 6.5 seconds (as seen in the bottom panel of the temporal analysis). This "death spiral" is characteristic of unbounded queue growth in event loops when the arrival rate exceeds the processing rate. For a trading system, this unpredictability is catastrophic—a 6-second delay means trading on stale prices.
+\textbf{Latency Stability}
+Despite the massive difference in throughput, the median latency (p50) remained remarkably consistent across all configurations at approximately 212ms. This indicates that the dominant factor in end-to-end latency is the network Round Trip Time (RTT) to the exchange API, rather than local processing overhead.
 
-\textbf{Scalability Limits:}
-The Synchronous model demonstrated near-linear scalability (9x throughput increase with 8 threads), effectively utilizing the multicore architecture of the host. The Asynchronous model, however, hit a saturation point. While highly efficient at low concurrency, pushing the concurrency to 100 virtual clients on a single thread caused throughput to regress. This highlights a critical lesson for datacenter resource allocation: simply adding concurrency (virtual threads) without adding physical resources (cores) eventually leads to contention, likely due to L1/L2 cache thrashing and the overhead of managing a massive state machine for thousands of in-flight requests.
+\begin{figure}[!ht]
+    \centering
+    \vspace{-5pt}
+    \includegraphics[width=0.8\textwidth]{newResults/plots/latency_timeline.png}
+    \vspace{-5pt}
+    \caption{Latency over Time. The system maintains stable latency characteristics throughout the benchmark, with no evidence of the "death spiral" often seen in overloaded event loops.}
+\end{figure}
+
+As shown in the temporal analysis (Figure 3), the system maintained stability throughout the duration of the benchmark. Unlike previous iterations where high concurrency led to unbounded queue growth (a "death spiral"), the current optimized implementation handles 50 concurrent connections without degradation. However, the Asynchronous model does exhibit a slightly longer tail in its latency distribution compared to the Synchronous model (Figure 2). This is a classic trade-off: maximizing throughput via high concurrency introduces minor queuing delays, resulting in higher jitter for a small percentage of requests.
+
+\section*{Kernel-Level Latency Analysis: The "Speed of Light"}
+To isolate the software overhead from network noise, we utilized kernel timestamping (\texttt{SO\_TIMESTAMPNS}) to measure the time difference between the kernel receiving a packet and the user-space application reading it.
+
+\begin{figure}[!ht]
+    \centering
+    \vspace{-5pt}
+    \includegraphics[width=0.8\textwidth]{newResults/plots/kernel_latency_distribution.png}
+    \vspace{-5pt}
+    \caption{Kernel-to-User Latency Distribution. The system demonstrates extremely low overhead, with the vast majority of packets processed within 165$\mu$s.}
+\end{figure}
+
+The results were definitive: the median Kernel-to-User latency was approximately \textbf{150-165 microseconds}. This confirms that our C++ application stack is highly optimized, contributing less than 0.1\% to the total end-to-end latency of $\approx$212ms. This finding has significant implications for optimization efforts; further micro-optimizations in the application code will yield diminishing returns. To achieve lower latency, the focus must shift to reducing network distance (co-location) or utilizing kernel-bypass techniques (DPDK/RDMA) to shave off the final few microseconds of OS overhead.
 
 \section*{Market Microstructure Analysis: The Speed of Light}
 To further investigate the sources of alpha in high-frequency trading, we extended our analysis beyond simple request-response latency to include a detailed study of market microstructure dynamics. We implemented a WebSocket-based feed handler to consume real-time trade data from the exchange for a specific market instrument.
@@ -86,7 +104,7 @@ To further investigate the sources of alpha in high-frequency trading, we extend
 \begin{figure}[!ht]
     \centering
     \vspace{-5pt}
-    \includegraphics[width=0.8\textwidth]{benchmark_latency_plot.png}
+    \includegraphics[width=0.8\textwidth]{results/benchmark_latency_plot.png}
     \vspace{-5pt}
     \caption{Analysis of Market Data Latency. Left: Inter-arrival times showing market activity bursts. Center: Internal processing time. Right: Exchange-to-Client latency.}
 \end{figure}

@@ -1,7 +1,7 @@
 {
 	"InstallScripts" : 
 	[
-		"/Users/larryliu/Documents/GitHub/project/build/cmake_install.cmake"
+		"/Users/larryliu/Documents/GitHub/speedTest/build/cmake_install.cmake"
 	],
 	"Parallel" : false
 }

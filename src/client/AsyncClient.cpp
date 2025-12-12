@@ -10,13 +10,14 @@
 #include <chrono>
 #include <cstring>
 
-#ifndef SIOCGSTAMPNS
-#define SIOCGSTAMPNS 0x8907
-#endif
-
-// SO_TIMESTAMPNS for control messages
-#ifndef SO_TIMESTAMPNS
-#define SO_TIMESTAMPNS 35
+#ifdef __APPLE__
+    #ifndef SO_TIMESTAMP
+    #define SO_TIMESTAMP 0x0400
+    #endif
+#else
+    #ifndef SO_TIMESTAMPNS
+    #define SO_TIMESTAMPNS 35
+    #endif
 #endif
 
 using boost::asio::ip::tcp;
@@ -74,18 +75,15 @@ boost::asio::awaitable<void> AsyncClient::connect() {
     setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, (const char*)&tv, sizeof tv);
 
     // Enable SO_TIMESTAMPNS - this is critical for kernel timestamping
+#ifdef __APPLE__
+    if (setsockopt(fd, SOL_SOCKET, SO_TIMESTAMP, &enabled, sizeof(enabled)) < 0) {
+        fmt::print(stderr, "Failed to set SO_TIMESTAMP: {}\n", strerror(errno));
+    }
+#else
     if (setsockopt(fd, SOL_SOCKET, SO_TIMESTAMPNS, &enabled, sizeof(enabled)) < 0) {
         fmt::print(stderr, "Failed to set SO_TIMESTAMPNS: {}\n", strerror(errno));
-    } else {
-        // Verify it was set
-        int verify = 0;
-        socklen_t len = sizeof(verify);
-        if (getsockopt(fd, SOL_SOCKET, SO_TIMESTAMPNS, &verify, &len) == 0) {
-            if (verify == 0) {
-                fmt::print(stderr, "Warning: SO_TIMESTAMPNS was set but verify shows 0\n");
-            }
-        }
     }
+#endif
 
     co_await stream_->async_handshake(ssl::stream_base::client, boost::asio::use_awaitable);
     connected_ = true;
@@ -158,25 +156,14 @@ boost::asio::awaitable<LatencyStats> AsyncClient::postOrderAsync(Order order) {
         co_await boost::asio::async_read_until(*stream_, response, "\r\n", boost::asio::use_awaitable);
 
         // Capture kernel timestamp
-#ifdef __linux__
         int fd = stream_->next_layer().native_handle();
         
-        // Method 1: Try ioctl (older method, less reliable)
-        struct timespec ts;
-        if (ioctl(fd, SIOCGSTAMPNS, &ts) == 0) {
-            if (ts.tv_sec > 0 || ts.tv_nsec > 0) {
-                stats.kernel_recv.nanos = static_cast<uint64_t>(ts.tv_sec) * 1000000000ULL + ts.tv_nsec;
-            }
-        } else {
-            // ioctl failed - try recvmsg method
-        }
-        
-        // Method 2: Try recvmsg with MSG_PEEK to get control messages (only if ioctl failed)
+        // Method: Try recvmsg with MSG_PEEK to get control messages
         if (stats.kernel_recv.nanos == 0) {
             char peek_buf[1];
             struct msghdr msg = {};
             struct iovec iov = {};
-            char control_buf[256];
+            char control_buf[1024]; // Increased buffer size
             
             iov.iov_base = peek_buf;
             iov.iov_len = 1;
@@ -191,6 +178,14 @@ boost::asio::awaitable<LatencyStats> AsyncClient::postOrderAsync(Order order) {
                 // Extract timestamp from control messages
                 struct cmsghdr* cmsg;
                 for (cmsg = CMSG_FIRSTHDR(&msg); cmsg != NULL; cmsg = CMSG_NXTHDR(&msg, cmsg)) {
+#ifdef __APPLE__
+                    if (cmsg->cmsg_level == SOL_SOCKET && cmsg->cmsg_type == SO_TIMESTAMP) {
+                        struct timeval* tv = (struct timeval*)CMSG_DATA(cmsg);
+                        stats.kernel_recv.nanos = static_cast<uint64_t>(tv->tv_sec) * 1000000000ULL + 
+                                                 static_cast<uint64_t>(tv->tv_usec) * 1000ULL;
+                        break;
+                    }
+#else
                     if (cmsg->cmsg_level == SOL_SOCKET && cmsg->cmsg_type == SO_TIMESTAMPNS) {
                         struct timespec* ts_ptr = (struct timespec*)CMSG_DATA(cmsg);
                         if (ts_ptr->tv_sec > 0 || ts_ptr->tv_nsec > 0) {
@@ -198,7 +193,11 @@ boost::asio::awaitable<LatencyStats> AsyncClient::postOrderAsync(Order order) {
                             break; // Found valid timestamp
                         }
                     }
+#endif
                 }
+            } else {
+                // If recvmsg failed, check errno
+                // fmt::print(stderr, "recvmsg failed: {}\n", strerror(errno));
             }
         }
         
@@ -207,7 +206,6 @@ boost::asio::awaitable<LatencyStats> AsyncClient::postOrderAsync(Order order) {
         if (stats.kernel_recv.nanos == 0 && (debug_count++ % 100 == 0)) {
             fmt::print(stderr, "Warning: Kernel timestamp not captured (attempt {})\n", debug_count);
         }
-#endif
 
         stats.user_end = instr::now();
 
